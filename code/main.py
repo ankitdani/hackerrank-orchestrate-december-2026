@@ -5,8 +5,10 @@ import json
 import logging
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import model
 import rules
 import solver
 import tools
@@ -91,7 +93,7 @@ def decision_metrics(request, plan):
     } for p in _eligible(plan)]
 
 
-def evidence_refs(request, plan, found=()):
+def evidence_refs(request, plan, found=(), judged=()):
     """Every record behind the metrics and caps, once each."""
     regions = {s["scope_id"]: s["region"] for s in tools.get_scopes(request)}
     refs = {request["case_id"]: f"Budget ${_number(float(request['budget_usd']))}. Goal: {_words(request['objective'])}. "
@@ -121,6 +123,9 @@ def evidence_refs(request, plan, found=()):
     for rule in found:
         if rule["source_id"] != request["case_id"] and rule["source_id"] in refs and rule["quote"] not in refs[rule["source_id"]]:
             refs[rule["source_id"]] += f" Note: {rule['quote']}"
+    for j in judged:
+        verdict = "Meets" if j["meets_requirement"] else "Does not meet"
+        refs[j["ad_id"]] = f"{verdict} the creative requirement in {j['source_id']}. {' '.join(j['evidence'].split())}"
     return [{"source_id": source, "detail": detail} for source, detail in refs.items()]
 
 
@@ -148,7 +153,7 @@ def template_rationale(request, plan):
     return " ".join(parts)
 
 
-def build_row(request, plan, found=()):
+def build_row(request, plan, found=(), judged=()):
     """One output.csv row. Creative advice and comparisons stay empty until the advice writer fills them."""
     def cell(items):
         return json.dumps(items, ensure_ascii=False, separators=(",", ":"))
@@ -161,7 +166,7 @@ def build_row(request, plan, found=()):
         "decision_metrics_json": cell(decision_metrics(request, plan)),
         "creative_recommendations_json": cell([]),
         "comparisons_json": cell([]),
-        "evidence_refs_json": cell(evidence_refs(request, plan, found)),
+        "evidence_refs_json": cell(evidence_refs(request, plan, found, judged)),
         "rationale": template_rationale(request, plan),
     }
 
@@ -212,7 +217,7 @@ def row_errors(request, plan, row):
     return errors
 
 
-def trace(request, found, plan, row, errors):
+def trace(request, found, read, judged, usages, plan, row, errors):
     """What was retrieved and decided for one request, without repeating the raw records."""
     raw = {"limit", "deliveries", "outcome_reports", "secondary_reports"}
     return {
@@ -226,6 +231,9 @@ def trace(request, found, plan, row, errors):
         },
         "route": rules.route(found),
         "rules": found,
+        "rules_read_by_model": read,
+        "creative_judgements": judged,
+        "model_calls": usages,
         "bookings": plan["bookings"],
         "tests": plan["tests"],
         "recommend_test": plan["recommend_test"],
@@ -238,29 +246,52 @@ def trace(request, found, plan, row, errors):
     }
 
 
+def second_reading(request, found):
+    """The model's own list of rules. It only raises a flag; the rules in `found` decide."""
+    try:
+        read, usages = model.read_rules(request)
+    except model.ModelError as e:
+        log.warning("second_reading_failed case_id=%s reason=%s", request["case_id"], e)
+        return None, []
+    extra = sorted({r["kind"] for r in read} - {r["kind"] for r in found})
+    if extra:
+        log.warning("route_disagreement case_id=%s model_only=%s", request["case_id"], ",".join(extra))
+    return read, usages
+
+
+def plan_case(request):
+    """Plan one request and save its trace. Returns its row, or None if it failed."""
+    case_id = request["case_id"]
+    try:
+        found = rules.parse(request)
+        read, usages = second_reading(request, found)
+        judged, approved = [], None
+        if rules.route(found) == "C":
+            # No fallback: money must not go to an ad whose creative nobody has judged.
+            judged, more = model.judge_creatives(request, found)
+            usages = usages + more
+            approved = [j["ad_id"] for j in judged if j["meets_requirement"]]
+        plan = solver.solve(request, found, approved)
+        row = build_row(request, plan, found, judged)
+        errors = row_errors(request, plan, row)
+        (TRACES / f"{case_id}.json").write_text(
+            json.dumps(trace(request, found, read, judged, usages, plan, row, errors), ensure_ascii=False, indent=1)
+            + "\n", encoding="utf-8", newline="\n")
+    except Exception:
+        log.exception("case_failed case_id=%s", case_id)
+        return None
+    if errors:
+        log.error("row_invalid case_id=%s errors=%s", case_id, errors)
+        return None
+    return row
+
+
 def run(requests):
-    """Plan each request and save its trace. Returns the rows that passed and how many failed."""
+    """Returns the rows that passed, in request order, and how many failed."""
     TRACES.mkdir(exist_ok=True)
-    rows, failed = [], 0
-    for request in requests:
-        case_id = request["case_id"]
-        try:
-            found = rules.parse(request)
-            plan = solver.solve(request, found)
-            row = build_row(request, plan, found)
-            errors = row_errors(request, plan, row)
-            (TRACES / f"{case_id}.json").write_text(
-                json.dumps(trace(request, found, plan, row, errors), ensure_ascii=False, indent=1) + "\n",
-                encoding="utf-8", newline="\n")
-        except Exception:
-            log.exception("case_failed case_id=%s", case_id)
-            failed += 1
-            continue
-        if errors:
-            log.error("row_invalid case_id=%s errors=%s", case_id, errors)
-            failed += 1
-        else:
-            rows.append(row)
+    with ThreadPoolExecutor(8) as pool:
+        rows = [row for row in pool.map(plan_case, requests) if row]
+    failed = len(requests) - len(rows)
     log.info("run_done rows=%d failed=%d", len(rows), failed)
     return rows, failed
 
@@ -304,4 +335,5 @@ def main(argv=None):
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("httpx2").setLevel(logging.WARNING)
     sys.exit(main())

@@ -7,5 +7,6 @@
 /agent-trace.zip
 /submission-stage/
 /code/.cache/
+/code/traces/
 .venv/
 __pycache__/

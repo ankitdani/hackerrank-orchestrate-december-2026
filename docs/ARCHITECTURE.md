@@ -17,9 +17,9 @@ flowchart TD
   subgraph AGENT["Agent: the same steps for every request"]
     TOOLS["tools.py<br/>Fetch evidence, hide anything after as_of"]
     ROUTE{"rules.py<br/>Which kind of request?"}
-    A["A. Ordinary<br/>about 301"]
-    B["B. Repeated wording<br/>about 108, parsed by code"]
-    C["C. Creative or unusual<br/>about 91, read by gpt-6.2-sol"]
+    A["A. Ordinary<br/>304 requests"]
+    B["B. Repeated wording<br/>130 requests, parsed by code"]
+    C["C. Creative or unusual<br/>66 requests, read by gpt-6.2-sol"]
     LUNA["gpt-6-luna<br/>Second reading of all 500"]
     CHECK["rules.py<br/>Check quotes, numbers and IDs"]
     SOLVE["solver.py<br/>Choose ads and set amounts"]
