@@ -204,13 +204,15 @@ def write_media_notes(paths):
     return failed
 
 
-def checked_call(stage, subject, instructions, text, schema, check, **options):
-    """Ask, let code check the answer, and retry once with the reasons it was rejected. Returns the answer and usages."""
+def checked_call(stage, subject, instructions, text, schema, check, media=(), **options):
+    """Ask, let code check the answer, and retry once with the reasons it was rejected. Returns the answer and usages.
+    `media` holds extra content, such as images, to send after the text."""
     usages, problem = [], None
     for attempt in range(2):
         retry = f"\n\nYour previous answer was rejected: {problem}" if problem else ""
         try:
-            answer, usage = call(stage, subject, instructions, text + retry, schema, **options)
+            content = [{"type": "input_text", "text": text + retry}, *media] if media else text + retry
+            answer, usage = call(stage, subject, instructions, content, schema, **options)
         except ModelError as e:
             log.warning("model_call_retry stage=%s subject=%s reason=%s", stage, subject, e)
             continue
@@ -281,10 +283,12 @@ Judge every ad on its own, and give exactly one answer per ad:
 - meets_requirement: true only if the evidence shows that the ad meets every part of the requirement.
 How to judge:
 - When the requirement is about the picture or video, only what is visible counts. A caption cannot replace it.
+  Words printed inside the picture are part of the picture.
 - When it is about the caption, wording or button, judge that text.
 - When it only says to use a named creative, such as "use X creative" or "use X wording", the name is a short label for
   one of the account's existing creatives, not a checklist. The ad passes if the label describes it better than it
   describes the other ads, reading caption and picture together. It fails if the label describes another ad, or none.
+  A label that mentions both wording and a visual names the whole ad. The picture need not prove it without the caption.
 - For a video with played_windows_s, only those seconds ran. The notes list just the scenes and text inside them.
 - When an approved crop is stated, judge the cropped picture. When no edit is allowed, judge the full picture.
 - The question is there for context. Only the requirements decide.
@@ -297,8 +301,12 @@ def _served(note, windows):
         return note
     def ran(item):
         return item["start_s"] is None or any(item["start_s"] < end and item["end_s"] >= start for start, end in windows)
+    first, last = windows[0][0], max(end for _, end in windows)
+    def cut(item):
+        return item if item["start_s"] is None else item | {"start_s": max(item["start_s"], first),
+                                                            "end_s": min(item["end_s"], last)}
     # The other fields describe the whole file, including parts that never ran.
-    return {k: [item for item in note[k] if ran(item)] for k in ("scenes", "visible_text")}
+    return {k: [cut(item) for item in note[k] if ran(item)] for k in ("scenes", "visible_text")}
 
 
 def creative_evidence(request, ad_id, notes):
@@ -315,6 +323,21 @@ def creative_evidence(request, ad_id, notes):
     return {"ad_id": ad_id, "caption": ad["ad_copy"], "button": ad["cta"], "played_windows_s": windows,
             "media": [{"type": "video" if p.endswith(".mp4") else "image", "notes": _served(notes[p], windows)}
                       for p in files] or "none, this ad is text only"}
+
+
+def _real_media(evidence):
+    """The images, and the played video frames, behind creative_evidence."""
+    content = []
+    for e in evidence:
+        for p in (p for p in tools.get_ad(e["ad_id"])["media_path"].split("\n") if p):
+            path = tools.DATASET / p
+            if path.suffix == ".mp4":
+                for t, image in video_frames(path):
+                    if not e["played_windows_s"] or any(start <= t <= end for start, end in e["played_windows_s"]):
+                        content += [{"type": "input_text", "text": f"{e['ad_id']}, frame at {t:.1f} s"}, _image(image)]
+            else:
+                content += [{"type": "input_text", "text": f"{e['ad_id']}, image"}, _image(path.read_bytes())]
+    return content
 
 
 def judge_creatives(request, found):
@@ -336,12 +359,21 @@ def judge_creatives(request, found):
         return errors
 
     notes = load_media_notes()
-    text = json.dumps({
-        "question": request["question"],
-        "requirements": [{k: r[k] for k in ("source_id", "ad_ids", "quote")} for r in needed],
-        "ads": [creative_evidence(request, ad_id, notes) for ad_id in ads]}, ensure_ascii=False, indent=1)
-    answer, usages = checked_call("judge_creatives", request["case_id"], JUDGE_INSTRUCTIONS, text, JUDGE_SCHEMA, check,
-                                  model=SOL)
+    evidence = [creative_evidence(request, ad_id, notes) for ad_id in ads]
+
+    def ask(evidence, media=()):
+        text = json.dumps({
+            "question": request["question"],
+            "requirements": [{k: r[k] for k in ("source_id", "ad_ids", "quote")} for r in needed],
+            "ads": evidence}, ensure_ascii=False, indent=1)
+        return checked_call("judge_creatives", request["case_id"], JUDGE_INSTRUCTIONS, text, JUDGE_SCHEMA, check, media,
+                            model=SOL)
+
+    answer, usages = ask(evidence)
+    if not any(a["meets_requirement"] for a in answer["ads"]) and (media := _real_media(evidence)):
+        # Written notes can miss or misname a detail. Look at the media alone before turning every ad down.
+        answer, more = ask([e | {"media": "attached below"} for e in evidence], media)
+        usages = usages + more
     return answer["ads"], usages
 
 

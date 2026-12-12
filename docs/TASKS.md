@@ -2,7 +2,7 @@
 
 Each subtask is one small change to review and commit. Work stops after each one until it is approved.
 
-**Status on 13 Dec, 01:38 IST:** 26 of 41 done. The reported deadline is 13 Dec, 18:00 IST (confirm it on the challenge page).
+**Status on 13 Dec, 02:08 IST:** 32 of 41 done. The reported deadline is 13 Dec, 18:00 IST (confirm it on the challenge page).
 
 `[x]` done · `[ ]` to do · **(you)** needs your input · **($)** calls OpenAI
 
@@ -58,15 +58,15 @@ Code reads repeated wording. Each rule keeps the exact sentence it came from.
 
 ## 6. AI reads the unusual rules
 
-- [ ] **6.1 Prompt and answer format** · `model.py` · strict fields, each with a quote
-- [ ] **6.2 ($) Run on the 12 cases** · compare with your approved answers
-- [ ] **6.3 Compare near-identical pairs** · 293/442, 638/639, 642/643, 36/532, 82/165
+- [x] **6.1 Prompt and answer format** · `model.py` · strict fields, each with a quote
+- [x] **6.2 ($) Run on the 12 cases** · all 12 match the drafted answers, which still need your review (5.9). Then run on all 66 creative requests; a second reading of all 500 found no missed rule
+- [x] **6.3 Compare near-identical pairs** · 293/442, 638/639, 642/643, 36/532, 82/165. The 66 creative requests form 33 pairs. 32 come out as expected; case_75 is open for you to decide
 
 ## 7. AI writes the advice
 
-- [ ] **7.1 Facts for the writer** · why each tempting ad lost, test results and media notes
-- [ ] **7.2 ($) Creative advice, comparisons and rationale** · the AI never sets an amount
-- [ ] **7.3 Check the AI's answer** · reject unknown sources; keep the solver's plan if the call fails twice
+- [x] **7.1 Facts for the writer** · `writer.py` · why each tempting ad lost, test results and media notes
+- [x] **7.2 ($) Creative advice, comparisons and rationale** · the AI never sets an amount. Tried on 40 requests at about $0.001 each; all 500 run in 9.2
+- [x] **7.3 Check the AI's answer** · reject unknown sources; keep the solver's plan if the call fails twice
 
 ## 8. Evaluator
 

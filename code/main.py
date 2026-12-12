@@ -12,6 +12,8 @@ import model
 import rules
 import solver
 import tools
+import writer
+from writer import UNITS, _eligible, _number, _rate, _words
 
 OUTPUT = Path(__file__).resolve().parent.parent / "output.csv"
 TRACES = Path(__file__).resolve().parent / "traces"
@@ -21,48 +23,6 @@ COLUMNS = ["case_id", "allocations_json", "unallocated_budget_usd", "decision_me
            "creative_recommendations_json", "comparisons_json", "evidence_refs_json", "rationale"]
 STATUSES_WITH_VALUE = {"confirmed", "partial_window", "projected"}
 STATUSES_WITHOUT_VALUE = {"pending", "unavailable"}
-UNITS = {"cost_per_outcome": "USD", "net_value": "USD", "max_confirmed_outcomes": "count"}
-REASONS = {
-    "no_outcomes": "no qualifying outcomes",
-    "outcome_pending": "the qualifying outcome is still pending",
-    "outcome_unavailable": "the primary metric cannot be calculated",
-    "secondary_pending": "the secondary metric is still pending",
-    "secondary_unavailable": "there is no usable secondary result",
-    "fails_secondary_limit": "it misses the secondary limit",
-    "zero_cap": "its spend cap is $0",
-    "fails_worst_case": "its worst-case secondary rate misses the limit",
-    "below_minimum_outcomes": "it has too few confirmed outcomes",
-    "fails_zero_check": "it does not pass the separate zero-count check",
-    "creative_not_approved": "its creative does not meet the placement rule",
-    "no_worthwhile_booking": "its fixed booking is not worth its price or does not fit the limits",
-}
-
-
-def _number(value):
-    """Two decimals at most, and whole numbers without a trailing .0."""
-    if value is None:
-        return None
-    value = round(value, 2)
-    return int(value) if value == int(value) else value
-
-
-def _words(name):
-    return name.replace("_", " ")
-
-
-def _rate(p):
-    return 100 * p["numerator"] / p["denominator"] if p["denominator"] else None
-
-
-def _rate_text(p):
-    if p["worst_case"]:
-        case = p["worst_case"]
-        return f"at worst {100 * case['worst'] / case['total']:.2f}%"
-    return f"{_rate(p):.2f}%"
-
-
-def _eligible(plan):
-    return [p for p in plan["placements"] if p["eligible"]]
 
 
 def _extra_metrics(p):
@@ -93,7 +53,7 @@ def decision_metrics(request, plan):
     } for p in _eligible(plan)]
 
 
-def evidence_refs(request, plan, found=(), judged=()):
+def evidence_refs(request, plan, found=(), judged=(), advice=None):
     """Every record behind the metrics and caps, once each."""
     regions = {s["scope_id"]: s["region"] for s in tools.get_scopes(request)}
     refs = {request["case_id"]: f"Budget ${_number(float(request['budget_usd']))}. Goal: {_words(request['objective'])}. "
@@ -126,35 +86,13 @@ def evidence_refs(request, plan, found=(), judged=()):
     for j in judged:
         verdict = "Meets" if j["meets_requirement"] else "Does not meet"
         refs[j["ad_id"]] = f"{verdict} the creative requirement in {j['source_id']}. {' '.join(j['evidence'].split())}"
+    for source, detail in (advice or {}).get("evidence", {}).items():
+        refs.setdefault(source, detail)
     return [{"source_id": source, "detail": detail} for source, detail in refs.items()]
 
 
-def template_rationale(request, plan):
-    """Plain summary used until the advice writer replaces it."""
-    regions = {s["scope_id"]: s["region"] for s in tools.get_scopes(request)}
-    by_key = {(p["ad_id"], p["scope_id"]): p for p in plan["placements"]}
-    parts = []
-    for a in plan["allocations"]:
-        p = by_key[a["ad_id"], a["scope_id"]]
-        value = f"${p['primary']:.2f}" if UNITS[request["objective"]] == "USD" else p["primary"]
-        parts.append(f"Fund {a['ad_id']} in {regions[a['scope_id']]} with ${_number(a['usd'])}. "
-                     f"Its {_words(request['objective'])} is {value} and its {_words(request['secondary_metric'])} "
-                     f"is {_rate_text(p)} against a limit of {request['secondary_operator']} "
-                     f"{request['secondary_limit_pct']}%.")
-        if p["forecast"]:
-            parts[-1] += f" This {p['forecast']['booking']} booking projects {p['forecast']['outcomes']} outcomes."
-    if not plan["allocations"]:
-        why = "; ".join(f"{p['ad_id']} in {regions[p['scope_id']]}: {REASONS[p['blocked_by']]}" for p in _eligible(plan))
-        parts.append(f"Fund nothing yet. {why}.")
-    elif plan["unallocated"]:
-        reason = ("fixed bookings cannot be split" if plan["bookings"] else
-                  "no other eligible ad can take it within its cap and the secondary limit")
-        parts.append(f"Keep ${_number(plan['unallocated'])} unallocated because {reason}.")
-    return " ".join(parts)
-
-
-def build_row(request, plan, found=(), judged=()):
-    """One output.csv row. Creative advice and comparisons stay empty until the advice writer fills them."""
+def build_row(request, plan, found=(), judged=(), advice=None):
+    """One output.csv row. Without advice from the writer, the rationale is a plain template."""
     def cell(items):
         return json.dumps(items, ensure_ascii=False, separators=(",", ":"))
 
@@ -164,10 +102,10 @@ def build_row(request, plan, found=(), judged=()):
                                    "allocation_usd": _number(a["usd"])} for a in plan["allocations"]]),
         "unallocated_budget_usd": _number(plan["unallocated"]),
         "decision_metrics_json": cell(decision_metrics(request, plan)),
-        "creative_recommendations_json": cell([]),
-        "comparisons_json": cell([]),
-        "evidence_refs_json": cell(evidence_refs(request, plan, found, judged)),
-        "rationale": template_rationale(request, plan),
+        "creative_recommendations_json": cell(advice["recommendations"] if advice else []),
+        "comparisons_json": cell(advice["comparisons"] if advice else writer.completed_tests(request)),
+        "evidence_refs_json": cell(evidence_refs(request, plan, found, judged, advice)),
+        "rationale": advice["rationale"] if advice else writer.template_rationale(request, plan),
     }
 
 
@@ -212,12 +150,19 @@ def row_errors(request, plan, row):
                 errors.append(f"unknown source {ref['source_id']}")
             if not ref["detail"].strip():
                 errors.append(f"source {ref['source_id']} has no detail")
+        for c in cells["comparisons_json"]:
+            if not all(isinstance(c[k], list) for k in ("arms", "varied", "held_fixed")):
+                errors.append("comparison arms, varied and held_fixed must be lists")
+            if c["status"] not in ("analyzed", "proposed") or (c["comparison_id"] is None) != (c["status"] == "proposed"):
+                errors.append(f"comparison {c['comparison_id']} has status {c['status']}")
+            if c["comparison_id"] and c["comparison_id"] not in known:
+                errors.append(f"unknown comparison {c['comparison_id']}")
     except (KeyError, TypeError, ValueError) as e:
         errors.append(f"a required field is missing or has the wrong type: {e!r}")
     return errors
 
 
-def trace(request, found, read, judged, usages, plan, row, errors):
+def trace(request, found, read, judged, usages, plan, advice, row, errors):
     """What was retrieved and decided for one request, without repeating the raw records."""
     raw = {"limit", "deliveries", "outcome_reports", "secondary_reports"}
     return {
@@ -241,6 +186,7 @@ def trace(request, found, read, judged, usages, plan, row, errors):
         "placements": [{k: v for k, v in p.items() if k not in raw} for p in plan["placements"]],
         "allocations": plan["allocations"],
         "unallocated": plan["unallocated"],
+        "advice": advice,
         "rationale": row["rationale"],
         "row_errors": errors,
     }
@@ -255,7 +201,7 @@ def second_reading(request, found):
         return None, []
     extra = sorted({r["kind"] for r in read} - {r["kind"] for r in found})
     if extra:
-        log.warning("route_disagreement case_id=%s model_only=%s", request["case_id"], ",".join(extra))
+        log.info("route_disagreement case_id=%s model_only=%s", request["case_id"], ",".join(extra))
     return read, usages
 
 
@@ -272,10 +218,16 @@ def plan_case(request):
             usages = usages + more
             approved = [j["ad_id"] for j in judged if j["meets_requirement"]]
         plan = solver.solve(request, found, approved)
-        row = build_row(request, plan, found, judged)
+        try:
+            advice, more = writer.write(request, found, plan, judged)
+            usages = usages + more
+        except model.ModelError as e:
+            log.error("advice_failed case_id=%s reason=%s", case_id, e)  # the solver's plan still stands
+            advice = None
+        row = build_row(request, plan, found, judged, advice)
         errors = row_errors(request, plan, row)
         (TRACES / f"{case_id}.json").write_text(
-            json.dumps(trace(request, found, read, judged, usages, plan, row, errors), ensure_ascii=False, indent=1)
+            json.dumps(trace(request, found, read, judged, usages, plan, advice, row, errors), ensure_ascii=False, indent=1)
             + "\n", encoding="utf-8", newline="\n")
     except Exception:
         log.exception("case_failed case_id=%s", case_id)
