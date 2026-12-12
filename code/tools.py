@@ -69,7 +69,7 @@ def get_performance(request):
                 for d in rows for t in ("outcome_reports", "secondary_reports"))
     hidden = total - sum(len(d["outcomes"]) + len(d["secondary"]) for d in found)
     if hidden:
-        log.info("evidence_excluded case_id=%s kind=reports count=%d as_of=%s", request["case_id"], hidden, as_of)
+        log.debug("evidence_excluded case_id=%s kind=reports count=%d as_of=%s", request["case_id"], hidden, as_of)
     return found
 
 
@@ -79,7 +79,7 @@ def get_limits(request):
     rows = [r for s in get_scopes(request) for r in _index("ad_limits", "scope_id")[s["scope_id"]]]
     found = _visible(rows, as_of, "effective_on", "reported_on")
     if len(found) < len(rows):
-        log.info("evidence_excluded case_id=%s kind=limits count=%d as_of=%s",
+        log.debug("evidence_excluded case_id=%s kind=limits count=%d as_of=%s",
                  request["case_id"], len(rows) - len(found), as_of)
     return found
 

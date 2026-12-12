@@ -1,7 +1,18 @@
-"""Turns solved plans into output.csv rows."""
+"""Plans every request and writes output.csv. Run with: python code/main.py"""
+import argparse
+import csv
 import json
+import logging
+import os
+import sys
+from pathlib import Path
 
+import solver
 import tools
+
+OUTPUT = Path(__file__).resolve().parent.parent / "output.csv"
+TRACES = Path(__file__).resolve().parent / "traces"
+log = logging.getLogger(__name__)
 
 COLUMNS = ["case_id", "allocations_json", "unallocated_budget_usd", "decision_metrics_json",
            "creative_recommendations_json", "comparisons_json", "evidence_refs_json", "rationale"]
@@ -168,3 +179,91 @@ def row_errors(request, plan, row):
     except (KeyError, TypeError, ValueError) as e:
         errors.append(f"a required field is missing or has the wrong type: {e!r}")
     return errors
+
+
+def trace(request, plan, row, errors):
+    """What was retrieved and decided for one request, without repeating the raw records."""
+    raw = {"limit", "deliveries", "outcome_reports", "secondary_reports"}
+    return {
+        "request": request,
+        "retrieved": {
+            "brief": request["campaign_id"],
+            "scopes": [s["scope_id"] for s in tools.get_scopes(request)],
+            "deliveries": [d["delivery_id"] for p in plan["placements"] for d in p["deliveries"]],
+            "reports": [r["report_id"] for p in plan["placements"] for r in p["outcome_reports"] + p["secondary_reports"]],
+            "limits": [r["limit_id"] for r in tools.get_limits(request)],
+        },
+        "placements": [{k: v for k, v in p.items() if k not in raw} for p in plan["placements"]],
+        "allocations": plan["allocations"],
+        "unallocated": plan["unallocated"],
+        "rationale": row["rationale"],
+        "row_errors": errors,
+    }
+
+
+def run(requests):
+    """Plan each request and save its trace. Returns the rows that passed and how many failed."""
+    TRACES.mkdir(exist_ok=True)
+    rows, failed = [], 0
+    for request in requests:
+        case_id = request["case_id"]
+        try:
+            plan = solver.solve(request)
+            row = build_row(request, plan)
+            errors = row_errors(request, plan, row)
+            (TRACES / f"{case_id}.json").write_text(
+                json.dumps(trace(request, plan, row, errors), ensure_ascii=False, indent=1) + "\n",
+                encoding="utf-8", newline="\n")
+        except Exception:
+            log.exception("case_failed case_id=%s", case_id)
+            failed += 1
+            continue
+        if errors:
+            log.error("row_invalid case_id=%s errors=%s", case_id, errors)
+            failed += 1
+        else:
+            rows.append(row)
+    log.info("run_done rows=%d failed=%d", len(rows), failed)
+    return rows, failed
+
+
+def write_output(rows):
+    # Write beside the target and swap, so a crash never leaves a half-written output.csv.
+    partial = OUTPUT.with_suffix(".csv.tmp")
+    with open(partial, "w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, COLUMNS, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+    os.replace(partial, OUTPUT)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--case", help="plan one request and print its row")
+    parser.add_argument("--limit", type=int, help="plan the first N requests and print their rows")
+    args = parser.parse_args(argv)
+
+    requests = tools.load_requests()
+    if args.case:
+        requests = [r for r in requests if r["case_id"] == args.case]
+        if not requests:
+            parser.error(f"no scored request called {args.case}")
+    if args.limit is not None:
+        requests = requests[:args.limit]
+
+    rows, failed = run(requests)
+    if args.case or args.limit is not None:
+        for row in rows:
+            print(json.dumps(row, ensure_ascii=False, indent=1))
+    elif failed:
+        log.error("output_not_written failed=%d", failed)
+    else:
+        write_output(rows)
+        log.info("output_written path=%s rows=%d", OUTPUT.name, len(rows))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    sys.exit(main())
