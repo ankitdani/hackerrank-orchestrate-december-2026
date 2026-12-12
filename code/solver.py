@@ -41,6 +41,8 @@ def measure(request):
     """One record per ad and scope, pooling its deliveries, with metrics, caps and any reason it cannot run."""
     scopes = {s["scope_id"]: s for s in tools.get_scopes(request)}
     limits = {(r["ad_id"], r["scope_id"]): r for r in tools.get_limits(request)}  # the last one in force wins
+    # Some net_value requests give the value only in prose. Ranking them as if it were $0 is meaningless.
+    value_missing = request["objective"] == "net_value" and not request["outcome_value_usd"]
     value = float(request["outcome_value_usd"] or 0) - float(request["incentive_cost_usd"] or 0)
     groups = defaultdict(list)
     for d in tools.get_performance(request):
@@ -69,7 +71,9 @@ def measure(request):
         }
         if p["primary_status"] == "confirmed":
             p["outcomes"] = sum(r["count"] for r in outcome)
-            if p["outcomes"]:
+            if value_missing:
+                p["primary_status"] = "unavailable"
+            elif p["outcomes"]:
                 p["primary"], p["rank"] = _primary(request["objective"], p["spend"], p["outcomes"], value)
             elif request["objective"] == "cost_per_outcome":
                 p["primary_status"] = "unavailable"
