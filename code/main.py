@@ -3,6 +3,10 @@ import json
 
 import tools
 
+COLUMNS = ["case_id", "allocations_json", "unallocated_budget_usd", "decision_metrics_json",
+           "creative_recommendations_json", "comparisons_json", "evidence_refs_json", "rationale"]
+STATUSES_WITH_VALUE = {"confirmed", "partial_window", "projected"}
+STATUSES_WITHOUT_VALUE = {"pending", "unavailable"}
 UNITS = {"cost_per_outcome": "USD", "net_value": "USD", "max_confirmed_outcomes": "count"}
 REASONS = {
     "no_outcomes": "no qualifying outcomes",
@@ -118,3 +122,49 @@ def build_row(request, plan):
         "evidence_refs_json": cell(evidence_refs(request, plan)),
         "rationale": template_rationale(request, plan),
     }
+
+
+def row_errors(request, plan, row):
+    """Reasons this row must not be written. An empty list means it passed."""
+    if list(row) != COLUMNS:
+        return [f"columns are {list(row)}"]
+    errors = []
+    if row["case_id"] != request["case_id"]:
+        errors.append(f"case_id is {row['case_id']}")
+    if not row["rationale"].strip():
+        errors.append("rationale is empty")
+
+    cells = {}
+    for column in (c for c in COLUMNS if c.endswith("_json")):
+        try:
+            cells[column] = json.loads(row[column])
+        except ValueError:
+            return errors + [f"{column} is not valid JSON"]
+        if not isinstance(cells[column], list) or not all(isinstance(item, dict) for item in cells[column]):
+            return errors + [f"{column} is not an array of objects"]
+    if any("\n" in str(value) or "\r" in str(value) for value in row.values()):
+        errors.append("a cell contains a line break")
+
+    try:
+        got = [(a["ad_variant_id"], a["scope"]["scope_id"], a["allocation_usd"]) for a in cells["allocations_json"]]
+        if sorted(got) != sorted((a["ad_id"], a["scope_id"], a["usd"]) for a in plan["allocations"]):
+            errors.append("allocations differ from the solver")
+        total = sum(usd for _, _, usd in got) + float(row["unallocated_budget_usd"])
+        if abs(total - float(request["budget_usd"])) > 0.005:
+            errors.append(f"allocations plus unallocated come to {total:.2f}, not {request['budget_usd']}")
+
+        for m in cells["decision_metrics_json"]:
+            for part in ("primary", "secondary"):
+                status, value = m[part]["status"], m[part]["value"]
+                if status not in (STATUSES_WITHOUT_VALUE if value is None else STATUSES_WITH_VALUE):
+                    errors.append(f"{m['ad_variant_id']} {part} has value {value} with status {status}")
+
+        known = tools.source_ids(request)
+        for ref in cells["evidence_refs_json"]:
+            if ref["source_id"] not in known:
+                errors.append(f"unknown source {ref['source_id']}")
+            if not ref["detail"].strip():
+                errors.append(f"source {ref['source_id']} has no detail")
+    except (KeyError, TypeError, ValueError) as e:
+        errors.append(f"a required field is missing or has the wrong type: {e!r}")
+    return errors

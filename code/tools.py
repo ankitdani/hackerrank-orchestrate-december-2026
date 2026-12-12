@@ -102,3 +102,16 @@ def get_peers(request):
     rows = [d for a in peers for d in _index("delivery_report", "ad_id")[a["ad_id"]]]
     return [_with_reports(d, as_of) | {"scope": _index("case_scopes", "scope_id")[d["scope_id"]][0]}
             for d in _visible(rows, as_of, "delivery_date")]
+
+
+def source_ids(request):
+    """Every record ID this case may cite. Future records are absent because the tools never return them."""
+    ids = {request["case_id"], request["campaign_id"]}
+    ids |= {s["scope_id"] for s in get_scopes(request)}
+    ids |= {a["ad_id"] for a in _index("ads", "campaign_id")[request["campaign_id"]]}
+    ids |= {r["limit_id"] for r in get_limits(request)}
+    ids |= {r["comparison_id"] for r in get_comparisons(request)}
+    ids |= {r["segment_report_id"] for r in get_video_segments(request)}
+    for d in get_performance(request) + get_peers(request):
+        ids |= {d["delivery_id"], d["scope_id"]} | {r["report_id"] for r in d["outcomes"] + d["secondary"]}
+    return ids
