@@ -2,7 +2,7 @@
 
 Each subtask is one small change to review and commit. Work stops after each one until it is approved.
 
-**Status on 13 Dec, 02:08 IST:** 32 of 41 done. The reported deadline is 13 Dec, 18:00 IST (confirm it on the challenge page).
+**Status on 13 Dec, 02:57 IST:** 35 of 41 done. The reported deadline is 13 Dec, 18:00 IST (confirm it on the challenge page).
 
 `[x]` done · `[ ]` to do · **(you)** needs your input · **($)** calls OpenAI
 
@@ -16,17 +16,17 @@ Run the tests at any time with `python -m unittest discover -s code/tests`.
 
 ## 2. Evidence tools and solver
 
-| | Subtask | Where | What to check in review |
-|---|---|---|---|
-| [x] | **2.1** Load tables and apply the cutoff | `tools.py`: `_index`, `_visible` | Files open read-only; nothing dated after `as_of` gets through |
-| [x] | **2.2** Requests, briefs, scopes and ads | `tools.py`: `load_requests` to `get_ad` | Each brief is found by its campaign ID |
-| [x] | **2.3** Results and spend limits | `tools.py`: `get_performance`, `get_limits` | A limit must be both published and in effect |
-| [x] | **2.4** A/B tests, video segments and peers | `tools.py`: last three functions | Peer ads are kept apart from client ads |
-| [x] | **2.5** Metrics and the secondary limit | `solver.py`: `_latest` to `measure` | Blank means pending, not zero; signed reports beat dashboards |
-| [x] | **2.6** Why an ad cannot run | `solver.py`: `_blocked_by` | Every blocked ad gets one clear reason |
-| [x] | **2.7** Split the budget | `solver.py`: `solve` | Never exceeds an ad cap, placement cap or the budget |
-| [x] | **2.8** Tests | `tests/test_solver.py` | All 37 samples match. **Written but not committed yet** |
-| [x] | **2.9** Fix missing outcome values | `solver.py`, `test_solver.py` | 16 net-value requests have no value in the CSV. The solver treated it as $0 and ranked them wrongly. It now leaves them unfunded until 5.5 reads the value from the text |
+|     | Subtask                                     | Where                                       | What to check in review                                                                                                                                                  |
+| --- | ------------------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [x] | **2.1** Load tables and apply the cutoff    | `tools.py`: `_index`, `_visible`            | Files open read-only; nothing dated after `as_of` gets through                                                                                                           |
+| [x] | **2.2** Requests, briefs, scopes and ads    | `tools.py`: `load_requests` to `get_ad`     | Each brief is found by its campaign ID                                                                                                                                   |
+| [x] | **2.3** Results and spend limits            | `tools.py`: `get_performance`, `get_limits` | A limit must be both published and in effect                                                                                                                             |
+| [x] | **2.4** A/B tests, video segments and peers | `tools.py`: last three functions            | Peer ads are kept apart from client ads                                                                                                                                  |
+| [x] | **2.5** Metrics and the secondary limit     | `solver.py`: `_latest` to `measure`         | Blank means pending, not zero; signed reports beat dashboards                                                                                                            |
+| [x] | **2.6** Why an ad cannot run                | `solver.py`: `_blocked_by`                  | Every blocked ad gets one clear reason                                                                                                                                   |
+| [x] | **2.7** Split the budget                    | `solver.py`: `solve`                        | Never exceeds an ad cap, placement cap or the budget                                                                                                                     |
+| [x] | **2.8** Tests                               | `tests/test_solver.py`                      | All 37 samples match. **Written but not committed yet**                                                                                                                  |
+| [x] | **2.9** Fix missing outcome values          | `solver.py`, `test_solver.py`               | 16 net-value requests have no value in the CSV. The solver treated it as $0 and ranked them wrongly. It now leaves them unfunded until 5.5 reads the value from the text |
 
 ## 3. First valid output (no AI)
 
@@ -70,9 +70,9 @@ Code reads repeated wording. Each rule keeps the exact sentence it came from.
 
 ## 8. Evaluator
 
-- [ ] **8.1 Independent checks** · `evaluation/main.py` · own queries, no code shared with the solver
-- [ ] **8.2 ($) Judge creative and test claims** · one call per request
-- [ ] **8.3 Reports** · `evaluation.md` with a verdict and reason per request, and `usage_report.md`
+- [x] **8.1 Independent checks** · `evaluation/main.py` · own queries, no code shared with the solver · all 500 pass
+- [x] **8.2 ($) Judge creative and test claims** · one call per request · tried on 40; the run on all 500 comes after 9.2
+- [x] **8.3 Reports** · `evaluation.md` with a verdict and reason per request, and `usage_report.md` · regenerate after 9.2
 
 ## 9. Full run and submission
 

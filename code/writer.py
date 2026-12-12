@@ -177,7 +177,7 @@ def facts(request, found, plan, judged):
     named = set(re.findall(r"delivery_\d+", question))
     peers = [{"delivery_id": d["delivery_id"], "ad_id": d["ad_id"], "brand": tools.get_ad(d["ad_id"])["brand"],
               "date": d["delivery_date"], "scope": scope(d["scope"]), "spend_usd": d["spend_usd"],
-              "impressions": d["impressions"], "clicks": d["clicks"],
+              "impressions": d["impressions"], "clicks": d["clicks"], "interactions": d["interactions"],
               "reports": [{k: r[k] for k in ("report_id", "event", "count", "reported_on", "measurement_definition")}
                           for r in d["outcomes"]] +
                          [{k: r[k] for k in ("report_id", "metric", "numerator", "denominator", "window_days")}
@@ -200,7 +200,8 @@ def facts(request, found, plan, judged):
         "completed_tests": [t | {"assignment": list(dict.fromkeys(r["assignment_method"] for r in rows))}
                             for t, rows in zip(completed_tests(request), _by_comparison(request).values())],
         "test_prices": [{k: _number(v) if isinstance(v, float) else v for k, v in t.items()} for t in plan["tests"]],
-        "bookings": [{"name": b["name"], "chosen": b["chosen"], "projected_worth": b["worth"], "legs": b["legs"]}
+        "bookings": [{"name": b["name"], "chosen": b["chosen"],
+                      "total_cost_usd": _number(sum(leg["usd"] for leg in b["legs"])), "projected_worth": b["worth"], "legs": b["legs"]}
                      for b in plan["bookings"]],
         "video_segments": [{k: s[k] for k in ("segment_report_id", "delivery_id", "playbacks_at_start", "cta_clicks")}
                            | {"start_s": s["segment_start_ms"] / 1000, "end_s": s["segment_end_ms"] / 1000}
@@ -251,7 +252,10 @@ Rules for every field:
 
 rationale: 20 to 60 words. Name every funded ad_id and say why it won on the client's goal and that it meets the
   secondary limit. Mention the most tempting ad that lost and why. If money is left over, say why. If nothing is funded,
-  say what would change that. Answer any direct question that no other field answers.
+  say what would change that. Answer any direct question that no other field answers: planned counts, how many more
+  failures an ad can tolerate, what evidence would change the decision. If a chosen booking beat another, give both
+  counts and the booked plan's projected secondary count. If a follow-up test depends on a result that is still pending,
+  say the test is decided only after that result settles, and which settled result would call for it.
 
 creative_recommendations: only when the question asks about a creative, an edit, a message or a test, or when
   creative_judgements decided the plan. Otherwise []. At most two. `reference` is the exact line of copy, image detail or
@@ -262,21 +266,27 @@ creative_recommendations: only when the question asks about a creative, an edit,
 
 completed_tests: one entry for each item in completed_tests, with its comparison_id. `finding` gives both arms' primary and
   secondary results, says which arms met the limit, and says what may be credited. Credit one element only if it is the
-  only thing that changed. Compare what each ad really shows with the recorded change: if more than one thing differs,
-  say the result belongs to the whole ad. If an arm has several deliveries, name them and give the combined result. If
+  only thing that changed and the assignment text reports no problem. If assignment, linkage or eligibility was flawed,
+  credit nothing and say what must be fixed first. Compare what each ad really shows with the recorded change: if more than one thing differs,
+  credit the measured difference to the whole ad, and to no single element. If an arm has several deliveries, name them and give the combined result. If
   arm_results lists one arm twice, its deliveries cannot be combined: report them separately and say why. Report any problem the assignment text describes, such as overlap or unequal delivery. `varied` and `held_fixed` are short phrases.
 
 proposed_tests: only when the question asks for a test, comparison or creative question to be settled, and never when
   new_test_allowed is false. Otherwise []. At most one. Two short arm names: the current ad first, then the change. Change
-  one thing only, and list it alone in `varied`. The change must answer the client's own question. held_fixed names the
+  one thing only, and list it alone in `varied`. If the question is about timing, keep the wording and move it. If it is
+  about an example, add only the example: no new invitation, button text or offer. Do not refer to a scene or line the
+  current ad does not have; if it must be added in both arms, say so in held_fixed. The change must answer the client's own question. held_fixed names the
   audience, placement, offer, button, dates and spend per arm, where they apply. test_price_name is the `name` of the item
   in test_prices that the test uses, or null when there are none. decision_rule says to switch only if the primary metric
-  improves and the secondary metric stays within its limit once both arms settle, and what to do otherwise. A test that
+  improves and the secondary metric stays within its limit once both arms settle, and what to do otherwise. If nothing is
+  left unallocated and no test is priced, it also says the test needs separate funding. A test that
   does not fit its budget or deadline is still described, and the rationale says it must wait and why.
 
 evidence: zero to six entries, one sentence each, for the peer, segment, ad detail or comparison that decided something. Do
   not repeat the placement metrics, which are already recorded. Only when the question names a delivery or a peer, say
-  whether it is a fair benchmark: same goal, audience and measurement window, or not."""
+  whether it is a fair benchmark: same goal, audience and measurement window, or not. For an engagement target, say which
+  event its report counts and over which window: a count of all interactions can inform an engagement target but not the
+  client's outcome goal, and a count of outbound clicks can inform a click target only."""
 
 
 def _numbers(text):
