@@ -7,6 +7,7 @@ import os
 import sys
 from pathlib import Path
 
+import rules
 import solver
 import tools
 
@@ -27,6 +28,11 @@ REASONS = {
     "secondary_unavailable": "there is no usable secondary result",
     "fails_secondary_limit": "it misses the secondary limit",
     "zero_cap": "its spend cap is $0",
+    "fails_worst_case": "its worst-case secondary rate misses the limit",
+    "below_minimum_outcomes": "it has too few confirmed outcomes",
+    "fails_zero_check": "it does not pass the separate zero-count check",
+    "creative_not_approved": "its creative does not meet the placement rule",
+    "no_worthwhile_booking": "its fixed booking is not worth its price or does not fit the limits",
 }
 
 
@@ -46,8 +52,26 @@ def _rate(p):
     return 100 * p["numerator"] / p["denominator"] if p["denominator"] else None
 
 
+def _rate_text(p):
+    if p["worst_case"]:
+        case = p["worst_case"]
+        return f"at worst {100 * case['worst'] / case['total']:.2f}%"
+    return f"{_rate(p):.2f}%"
+
+
 def _eligible(plan):
     return [p for p in plan["placements"] if p["eligible"]]
+
+
+def _extra_metrics(p):
+    """Forecast and worst-case fields, only for the requests that call for them."""
+    extra = {}
+    if p["worst_case"]:
+        extra["secondary_range"] = {f"{k}_case": _number(100 * p["worst_case"][k] / p["worst_case"]["total"])
+                                    for k in ("best", "worst")}
+    if p["forecast"]:
+        extra["forecast"] = p["forecast"] | {"status": "projected"}
+    return extra
 
 
 def decision_metrics(request, plan):
@@ -63,10 +87,11 @@ def decision_metrics(request, plan):
                       "operator": request["secondary_operator"],
                       "limit": _number(float(request["secondary_limit_pct"])),
                       "meets_limit": p["meets_limit"]},
+        **_extra_metrics(p),
     } for p in _eligible(plan)]
 
 
-def evidence_refs(request, plan):
+def evidence_refs(request, plan, found=()):
     """Every record behind the metrics and caps, once each."""
     regions = {s["scope_id"]: s["region"] for s in tools.get_scopes(request)}
     refs = {request["case_id"]: f"Budget ${_number(float(request['budget_usd']))}. Goal: {_words(request['objective'])}. "
@@ -93,6 +118,9 @@ def evidence_refs(request, plan):
             refs[r["report_id"]] = (f"{ad} in {region}: {_words(r['metric'])} is pending.{settles(r)}"
                                     if r["numerator"] is None else
                                     f"{ad} in {region}: {_words(r['metric'])} was {r['numerator']} of {r['denominator']}.")
+    for rule in found:
+        if rule["source_id"] != request["case_id"] and rule["source_id"] in refs and rule["quote"] not in refs[rule["source_id"]]:
+            refs[rule["source_id"]] += f" Note: {rule['quote']}"
     return [{"source_id": source, "detail": detail} for source, detail in refs.items()]
 
 
@@ -106,18 +134,21 @@ def template_rationale(request, plan):
         value = f"${p['primary']:.2f}" if UNITS[request["objective"]] == "USD" else p["primary"]
         parts.append(f"Fund {a['ad_id']} in {regions[a['scope_id']]} with ${_number(a['usd'])}. "
                      f"Its {_words(request['objective'])} is {value} and its {_words(request['secondary_metric'])} "
-                     f"is {_rate(p):.2f}% against a limit of {request['secondary_operator']} "
+                     f"is {_rate_text(p)} against a limit of {request['secondary_operator']} "
                      f"{request['secondary_limit_pct']}%.")
+        if p["forecast"]:
+            parts[-1] += f" This {p['forecast']['booking']} booking projects {p['forecast']['outcomes']} outcomes."
     if not plan["allocations"]:
         why = "; ".join(f"{p['ad_id']} in {regions[p['scope_id']]}: {REASONS[p['blocked_by']]}" for p in _eligible(plan))
         parts.append(f"Fund nothing yet. {why}.")
     elif plan["unallocated"]:
-        parts.append(f"Keep ${_number(plan['unallocated'])} unallocated because no other eligible ad "
-                     "can take it within its cap and the secondary limit.")
+        reason = ("fixed bookings cannot be split" if plan["bookings"] else
+                  "no other eligible ad can take it within its cap and the secondary limit")
+        parts.append(f"Keep ${_number(plan['unallocated'])} unallocated because {reason}.")
     return " ".join(parts)
 
 
-def build_row(request, plan):
+def build_row(request, plan, found=()):
     """One output.csv row. Creative advice and comparisons stay empty until the advice writer fills them."""
     def cell(items):
         return json.dumps(items, ensure_ascii=False, separators=(",", ":"))
@@ -130,7 +161,7 @@ def build_row(request, plan):
         "decision_metrics_json": cell(decision_metrics(request, plan)),
         "creative_recommendations_json": cell([]),
         "comparisons_json": cell([]),
-        "evidence_refs_json": cell(evidence_refs(request, plan)),
+        "evidence_refs_json": cell(evidence_refs(request, plan, found)),
         "rationale": template_rationale(request, plan),
     }
 
@@ -181,7 +212,7 @@ def row_errors(request, plan, row):
     return errors
 
 
-def trace(request, plan, row, errors):
+def trace(request, found, plan, row, errors):
     """What was retrieved and decided for one request, without repeating the raw records."""
     raw = {"limit", "deliveries", "outcome_reports", "secondary_reports"}
     return {
@@ -193,6 +224,12 @@ def trace(request, plan, row, errors):
             "reports": [r["report_id"] for p in plan["placements"] for r in p["outcome_reports"] + p["secondary_reports"]],
             "limits": [r["limit_id"] for r in tools.get_limits(request)],
         },
+        "route": rules.route(found),
+        "rules": found,
+        "bookings": plan["bookings"],
+        "tests": plan["tests"],
+        "recommend_test": plan["recommend_test"],
+        "creative_unjudged": plan["creative_unjudged"],
         "placements": [{k: v for k, v in p.items() if k not in raw} for p in plan["placements"]],
         "allocations": plan["allocations"],
         "unallocated": plan["unallocated"],
@@ -208,11 +245,12 @@ def run(requests):
     for request in requests:
         case_id = request["case_id"]
         try:
-            plan = solver.solve(request)
-            row = build_row(request, plan)
+            found = rules.parse(request)
+            plan = solver.solve(request, found)
+            row = build_row(request, plan, found)
             errors = row_errors(request, plan, row)
             (TRACES / f"{case_id}.json").write_text(
-                json.dumps(trace(request, plan, row, errors), ensure_ascii=False, indent=1) + "\n",
+                json.dumps(trace(request, found, plan, row, errors), ensure_ascii=False, indent=1) + "\n",
                 encoding="utf-8", newline="\n")
         except Exception:
             log.exception("case_failed case_id=%s", case_id)
