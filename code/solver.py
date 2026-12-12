@@ -58,12 +58,13 @@ def measure(request):
             "eligible": bool(scopes[scope_id]["eligible"]),
             "scope_cap": scopes[scope_id]["max_spend_usd"],
             "ad_cap": None if limit is None else 0 if limit["remaining_capacity"] == 0 else limit["max_spend_usd"],
-            "limit_id": limit and limit["limit_id"],
+            "limit": limit,
+            "deliveries": deliveries,
+            "outcome_reports": [r for r in outcome if r],
+            "secondary_reports": [r for r in secondary if r],
             "spend": sum(d["spend_usd"] for d in deliveries),
             "impressions": sum(d["impressions"] for d in deliveries),
             "clicks": sum(d["clicks"] for d in deliveries),
-            "delivery_ids": [d["delivery_id"] for d in deliveries],
-            "report_ids": [r["report_id"] for r in outcome + secondary if r],
             "primary_status": _status(outcome, "count"),
             "secondary_status": _status(secondary, "numerator"),
             "outcomes": None, "primary": None, "rank": None,
@@ -71,12 +72,10 @@ def measure(request):
         }
         if p["primary_status"] == "confirmed":
             p["outcomes"] = sum(r["count"] for r in outcome)
-            if value_missing:
+            if value_missing or (request["objective"] == "cost_per_outcome" and p["outcomes"] == 0):
                 p["primary_status"] = "unavailable"
-            elif p["outcomes"]:
+            else:
                 p["primary"], p["rank"] = _primary(request["objective"], p["spend"], p["outcomes"], value)
-            elif request["objective"] == "cost_per_outcome":
-                p["primary_status"] = "unavailable"
         if p["secondary_status"] == "confirmed":
             p["numerator"] = sum(r["numerator"] for r in secondary)
             p["denominator"] = sum(r["denominator"] for r in secondary)
