@@ -9,7 +9,7 @@ import tools
 
 UNITS = {"cost_per_outcome": "USD", "net_value": "USD", "max_confirmed_outcomes": "count"}
 REASONS = {
-    "ineligible_placement": "its market or placement is not eligible for this request",
+    "ineligible_placement": "this placement is not eligible for this request",
     "budget_or_placement_full": "better-ranked ads used the available budget or cap",
     "better_booking_available": "another booking is worth more",
     "no_outcomes": "no qualifying outcomes",
@@ -113,6 +113,69 @@ def _arm_results(request, rows, scopes):
     return results
 
 
+def _why(request, plan, p, funded):
+    """Why one eligible ad got its amount, or why an ad that passes got nothing, as the solver decided it."""
+    key = p["ad_id"], p["scope_id"]
+    goal = _words(request["objective"])
+    passing = [q for q in _eligible(plan) if q is not p and q["blocked_by"] in (None, "budget_or_placement_full")]
+    if key not in funded:
+        if p["blocked_by"] != "budget_or_placement_full":
+            return {"why_not_funded": REASONS[p["blocked_by"]]}
+        better = sorted({q["ad_id"] for q in passing if (q["ad_id"], q["scope_id"]) in funded})
+        return {"why_not_funded": f"it passes every check, but {' and '.join(better)} ranks better on {goal} and takes the money"}
+    if plan["bookings"]:
+        return {"why_funded": "its fixed booking is the best combination that fits"}
+    here = [q for q in passing if q["scope_id"] == p["scope_id"]]
+    if not here:
+        reason = "it is the only ad with results in this placement that passes every check"
+    elif p["rank"] <= min(q["rank"] for q in here):
+        reason = (f"it passes every check and is at least as good on {goal} as "
+                  f"{' and '.join(sorted(q['ad_id'] for q in here))} in this placement")
+    else:
+        reason = "it passes every check and takes money the better-ranked ad could not"
+    usd, in_scope = funded[key], sum(v for (_, scope_id), v in funded.items() if scope_id == p["scope_id"])
+    if not plan["unallocated"] and usd not in (p["ad_cap"], p["scope_cap"]):
+        amount = "the budget that was left"
+    elif usd == p["ad_cap"]:
+        amount = "this ad's own cap"
+    elif in_scope == p["scope_cap"]:
+        amount = "the cap of this placement"
+    else:
+        amount = "the shared cap in special_rules"
+    return {"why_funded": reason, "amount_set_by": amount}
+
+
+def _shared_parts(test):
+    """Which parts of the ads are identical in every arm, so the writer does not have to judge it."""
+    ads = [tools.get_ad(ad_id) for ad_id in {i for a in test["arm_results"] for i in a["ad_variant_ids"]}]
+    return [name for name, key in (("caption", "ad_copy"), ("button", "cta"), ("media files", "media_path"))
+            if len({ad[key] for ad in ads}) == 1]
+
+
+def _follow_up(plan):
+    """What the client's condition "test only if the count settles at zero" means today, for each ad it names."""
+    notes = []
+    for ad_id, wanted in plan["recommend_test"].items():
+        if wanted:
+            notes.append(f"Recommend the follow-up test for {ad_id}: its count in the eligible placement settled at zero.")
+        elif any(p["ad_id"] == ad_id and p["primary_status"] == "pending" for p in _eligible(plan)):
+            notes.append(f"Commit to no test yet: the count for {ad_id} is pending. Recommend the follow-up test only if it "
+                         "settles at zero.")
+        else:
+            notes.append(f"Recommend no follow-up test for {ad_id}: its count did not settle at zero.")
+    return notes
+
+
+def _peer_rate(d):
+    """The one rate a peer's report can support: all interactions or outbound clicks, per impression."""
+    events = {r["event"] for r in d["outcomes"]}
+    for event, count, name in (("engagement_interaction", "interactions", "engagement_rate_pct"),
+                               ("outbound_click", "clicks", "outbound_click_rate_pct")):
+        if event in events and d["impressions"]:
+            return {name: _number(100 * d[count] / d["impressions"])}
+    return {}
+
+
 def _by_comparison(request):
     groups = defaultdict(list)
     for r in tools.get_comparisons(request):
@@ -159,12 +222,18 @@ def facts(request, found, plan, judged):
                  "primary_status": p["primary_status"],
                  "secondary": {"count": p["numerator"], "reviewed": p["denominator"], "pct": _number(_rate(p)),
                                "status": p["secondary_status"], "meets_limit": p["meets_limit"]}}
-        if key not in funded:
+        if p["eligible"]:
+            entry |= _why(request, plan, p, funded)
+        else:
             entry["why_not_funded"] = REASONS[p["blocked_by"]]
         for r in solver._of(found, "zero_check"):
             audits = [solver._latest(d["secondary"], "metric", r["metric"]) for d in p["deliveries"]]
             entry["separate_audit"] = {"metric": r["metric"], "results": [
                 {"count": a["numerator"], "reviewed": a["denominator"]} if a else "missing" for a in audits]}
+        history = [{"delivery_id": d["delivery_id"], **{k: o[k] for k in ("event", "count", "reported_on", "measurement_definition")}}
+                   for d in p["deliveries"] if len(d["outcomes"]) > 1 for o in d["outcomes"]]
+        if history:
+            entry["count_history"] = history
         pending = {r["settles_on"] for r in p["outcome_reports"] + p["secondary_reports"] if r["settles_on"]}
         for name, value in (("expected_on", sorted(pending)), ("ad_cap_usd", p["ad_cap"]), ("scope_cap_usd", p["scope_cap"]),
                             ("worst_case", p["worst_case"]), ("forecast", p["forecast"])):
@@ -177,7 +246,7 @@ def facts(request, found, plan, judged):
     named = set(re.findall(r"delivery_\d+", question))
     peers = [{"delivery_id": d["delivery_id"], "ad_id": d["ad_id"], "brand": tools.get_ad(d["ad_id"])["brand"],
               "date": d["delivery_date"], "scope": scope(d["scope"]), "spend_usd": d["spend_usd"],
-              "impressions": d["impressions"], "clicks": d["clicks"], "interactions": d["interactions"],
+              "impressions": d["impressions"], "clicks": d["clicks"], **_peer_rate(d),
               "reports": [{k: r[k] for k in ("report_id", "event", "count", "reported_on", "measurement_definition")}
                           for r in d["outcomes"]] +
                          [{k: r[k] for k in ("report_id", "metric", "numerator", "denominator", "window_days")}
@@ -189,6 +258,7 @@ def facts(request, found, plan, judged):
         "question": question, "brief": tools.get_brief(request), "as_of": request["as_of"],
         "decision_deadline": request["decision_deadline"],
         "goal": request["objective"], "budget_usd": _number(float(request["budget_usd"])),
+        **{k: float(request[k]) for k in ("outcome_value_usd", "incentive_cost_usd") if request[k]},
         "unallocated_usd": _number(plan["unallocated"]),
         "secondary_limit": f"{request['secondary_metric']} {request['secondary_operator']} "
                            f"{request['secondary_limit_pct']}%",
@@ -197,7 +267,7 @@ def facts(request, found, plan, judged):
         "special_rules": [{k: r[k] for k in ("kind", "source_id", "quote")} for r in found],
         "creative_judgements": [{k: j[k] for k in ("ad_id", "source_id", "evidence", "meets_requirement")} for j in judged],
         "ads": [model.creative_evidence(request, ad_id, notes) for ad_id in ads],
-        "completed_tests": [t | {"assignment": list(dict.fromkeys(r["assignment_method"] for r in rows))}
+        "completed_tests": [t | {"identical_in_both_arms": _shared_parts(t), "assignment": [{k: r[k] for k in ("arm_id", "delivery_id", "assignment_method")} for r in rows]}
                             for t, rows in zip(completed_tests(request), _by_comparison(request).values())],
         "test_prices": [{k: _number(v) if isinstance(v, float) else v for k, v in t.items()} for t in plan["tests"]],
         "bookings": [{"name": b["name"], "chosen": b["chosen"],
@@ -213,6 +283,7 @@ def facts(request, found, plan, judged):
                                   for r in d["outcomes"]]}
                              for d in tools.get_performance(request) if d["delivery_id"] in named],
         "peers": peers,
+        "follow_up_condition": _follow_up(plan),
         "new_test_allowed": not plan["recommend_test"] or any(plan["recommend_test"].values()),
     }
     if peers:
@@ -247,22 +318,33 @@ Rules for every field:
   found. Report both as they stand. Do not invent doubts the facts do not raise.
 - creative_judgements are final. Someone checked them against the real media, so where the notes in `ads` disagree, the
   notes are wrong: use the judgement's description. An ad with meets_requirement true can go live as delivered.
+- count_history shows how a count changed between reports. Use it only to explain why counts disagree; the figure that
+  counts is qualifying_outcomes.
+- Past results are past: never call them projected or planned. Only `bookings` and `forecast` hold projections.
 - A pending result is pending, never zero. Never treat clicks, starts or a dashboard as qualifying outcomes.
+- Eligibility belongs to a placement, not to a market or an ad: the same ad can be eligible in one placement only.
+- why_funded, amount_set_by and why_not_funded are the only true reasons for the money. Put them in your own words and add
+  no other reason. Never say an ad won or beat one whose result is pending or that failed a check. An ad that is not
+  listed for a region simply has no result there: do not call it ineligible. The goal has no target, so a result cannot
+  "meet the goal".
 - Name ads by their ad_id. Cite only IDs that appear in the facts. Write plain, short sentences.
 
 rationale: 20 to 60 words. Name every funded ad_id and say why it won on the client's goal and that it meets the
-  secondary limit. Mention the most tempting ad that lost and why. If money is left over, say why. If nothing is funded,
+  secondary limit. Mention the most tempting ad that lost and why. Say what set each amount. If nothing is funded,
   say what would change that. Answer any direct question that no other field answers: planned counts, how many more
-  failures an ad can tolerate, what evidence would change the decision. If a chosen booking beat another, give both
-  counts and the booked plan's projected secondary count. If a follow-up test depends on a result that is still pending,
-  say the test is decided only after that result settles, and which settled result would call for it.
+  failures an ad can tolerate, what evidence would change the decision. funded_usd is new money this plan releases, so it
+  is the answer when the question asks how much can be spent. If the question offers named booking options, give the
+  counts of the chosen and losing options and the chosen plan's projected secondary count. Do not point out figures that
+  are missing from the facts unless the question asks for them. State any
+  follow_up_condition in full. If the question asks why counts disagree, explain from count_history what each count
+  measures and which report replaced another.
 
 creative_recommendations: only when the question asks about a creative, an edit, a message or a test, or when
   creative_judgements decided the plan. Otherwise []. At most two. `reference` is the exact line of copy, image detail or
   timestamp in the facts that the idea rests on. proposed_change is concrete enough to produce: quote new wording in full.
   Keep every special rule and the approved creative intact. Never promise an offer, price or claim the facts do not
   show. Use a null ad_variant_id only for a new ad with no base. source_id is the ad_id, segment or report behind it.
-  If the question says a peer inspired it, cite the peer ad.
+  If the question says a peer inspired it, cite the peer ad. If a test is proposed too, recommend the same edit to the same ad.
 
 completed_tests: one entry for each item in completed_tests, with its comparison_id. `finding` gives both arms' primary and
   secondary results, says which arms met the limit, and says what may be credited. Credit one element only if it is the
@@ -270,13 +352,21 @@ completed_tests: one entry for each item in completed_tests, with its comparison
   credit nothing and say what must be fixed first. Compare what each ad really shows with the recorded change: if more than one thing differs,
   credit the measured difference to the whole ad, and to no single element. If an arm has several deliveries, name them and give the combined result. If
   arm_results lists one arm twice, its deliveries cannot be combined: report them separately and say why. Report any problem the assignment text describes, such as overlap or unequal delivery. `varied` and `held_fixed` are short phrases.
+  Never list a part in identical_in_both_arms as varied; if the media files are identical, the played window may differ.
+  If one caption is the other plus an added line, say the line was added, not that it replaced anything. If the evidence
+  is inconclusive, say which part of the design to change.
 
 proposed_tests: only when the question asks for a test, comparison or creative question to be settled, and never when
-  new_test_allowed is false. Otherwise []. At most one. Two short arm names: the current ad first, then the change. Change
-  one thing only, and list it alone in `varied`. If the question is about timing, keep the wording and move it. If it is
+  new_test_allowed is false. Otherwise []. A question such as "should X come before Y?" or "would X help?" asks for a test
+  unless a completed test settles it: say it is untested. At most one. Two short arm names: the current ad first, then the change. Change
+  one thing only, and list it alone in `varied`, quoting any new wording in full. Test exactly what the client names: if
+  they ask about a delivery promise or stock availability, the change is that promise or that availability line, with
+  [confirmed detail] where the facts give none. If they ask which of two messages comes first, both arms carry both. If the question is about timing, keep the wording and move it. If it is
   about an example, add only the example: no new invitation, button text or offer. Do not refer to a scene or line the
   current ad does not have; if it must be added in both arms, say so in held_fixed. The change must answer the client's own question. held_fixed names the
-  audience, placement, offer, button, dates and spend per arm, where they apply. test_price_name is the `name` of the item
+  audience, placement, offer, button, dates and spend per arm, where they apply. Never invent run dates: without a priced
+  slot, write "same dates". Give a dollar amount per arm only from test_prices. Unless test_prices says fits_deadline, say
+  that no settlement date is stated, so it is not established that the test settles by the deadline. That is no reason to withdraw the test. test_price_name is the `name` of the item
   in test_prices that the test uses, or null when there are none. decision_rule says to switch only if the primary metric
   improves and the secondary metric stays within its limit once both arms settle, and what to do otherwise. If nothing is
   left unallocated and no test is priced, it also says the test needs separate funding. A test that
@@ -286,7 +376,8 @@ evidence: zero to six entries, one sentence each, for the peer, segment, ad deta
   not repeat the placement metrics, which are already recorded. Only when the question names a delivery or a peer, say
   whether it is a fair benchmark: same goal, audience and measurement window, or not. For an engagement target, say which
   event its report counts and over which window: a count of all interactions can inform an engagement target but not the
-  client's outcome goal, and a count of outbound clicks can inform a click target only."""
+  client's outcome goal, and a count of outbound clicks can inform a click target only. Give the supplied
+  engagement_rate_pct or outbound_click_rate_pct as the reference value."""
 
 
 def _numbers(text):
@@ -338,7 +429,12 @@ def answer_errors(answer, given, request, plan):
         errors.append("this request calls for a follow-up test")
     if prices and not proposed:
         errors.append("the request prices a test, so describe it in proposed_tests")
+    if any("is pending" in n for n in given.get("follow_up_condition", [])) and not re.search(
+            r"(?i)settle[sd]?\b.{0,40}\bzero|zero.{0,40}\bsettle", answer["rationale"]):
+        errors.append("the rationale must say the follow-up test is recommended only if the pending count settles at zero")
     for t in proposed:
+        if not prices and re.search(r"\$[\d.,]+ (?:\w+ ){0,3}per arm", json.dumps(t)):
+            errors.append("no test is priced, so do not give a dollar amount per arm")
         if len(t["arms"]) != 2 or len(t["varied"]) != 1:
             errors.append("a proposed test needs two arms and one varied element")
         if prices and t["test_price_name"] not in prices:
@@ -355,13 +451,22 @@ def _feasibility(price):
     return {k: _number(v) if isinstance(v, float) else v for k, v in price.items() if k not in ("name", "feasible")}
 
 
+def _one_line(item):
+    """Every text without line breaks, whether real ones or a literal backslash-n typed by the model."""
+    if isinstance(item, str):
+        return re.sub(r"(?:[\n\r\t]|\\[nrt])+", " ", item)
+    if isinstance(item, list):
+        return [_one_line(i) for i in item]
+    return {k: _one_line(v) for k, v in item.items()} if isinstance(item, dict) else item
+
+
 def write(request, found, plan, judged):
     """The advice for one request, checked, with code's figures merged in. Raises ModelError after two bad answers."""
     given = facts(request, found, plan, judged)
     answer, usages = model.checked_call(
         "write_advice", request["case_id"], INSTRUCTIONS, json.dumps(given, ensure_ascii=False), SCHEMA,
         lambda a: answer_errors(a, given, request, plan), effort="medium", max_output_tokens=12000)
-    answer = json.loads(re.sub(r"(?:\\[nrt])+", " ", json.dumps(answer)))  # one line per cell
+    answer = _one_line(answer)
     prices = {t["name"]: t for t in plan["tests"]}
     evidence = {e["source_id"]: e["detail"] for e in answer["evidence"]}
     for r in answer["creative_recommendations"]:
