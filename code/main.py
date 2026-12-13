@@ -65,7 +65,7 @@ def evidence_refs(request, plan, found=(), judged=(), advice=None):
 
     for p in _eligible(plan):
         ad, region = p["ad_id"], regions[p["scope_id"]]
-        cap = "No spend cap." if p["scope_cap"] is None else f"Spend cap ${_number(p['scope_cap'])}."
+        cap = "No cap on the placement as a whole." if p["scope_cap"] is None else f"Spend cap ${_number(p['scope_cap'])}."
         refs[p["scope_id"]] = f"Eligible placement in {region}. {cap}"
         if p["limit"]:
             refs[p["limit"]["limit_id"]] = (f"{ad} in {region} is capped at ${_number(p['ad_cap'])} "
@@ -241,7 +241,7 @@ def plan_case(request):
 def run(requests):
     """Returns the rows that passed, in request order, and how many failed."""
     TRACES.mkdir(exist_ok=True)
-    with ThreadPoolExecutor(8) as pool:
+    with ThreadPoolExecutor(24) as pool:
         rows = [row for row in pool.map(plan_case, requests) if row]
     failed = len(requests) - len(rows)
     log.info("run_done rows=%d failed=%d", len(rows), failed)

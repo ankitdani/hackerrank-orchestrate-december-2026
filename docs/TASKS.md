@@ -2,7 +2,7 @@
 
 Each subtask is one small change to review and commit. Work stops after each one until it is approved.
 
-**Status on 13 Dec, 02:57 IST:** 35 of 41 done. The reported deadline is 13 Dec, 18:00 IST (confirm it on the challenge page).
+**Status on 13 Dec, 13:48 IST:** 39 of 41 done. The reported deadline is 13 Dec, 18:00 IST (confirm it on the challenge page).
 
 `[x]` done · `[ ]` to do · **(you)** needs your input · **($)** calls OpenAI
 
@@ -71,15 +71,15 @@ Code reads repeated wording. Each rule keeps the exact sentence it came from.
 ## 8. Evaluator
 
 - [x] **8.1 Independent checks** · `evaluation/main.py` · own queries, no code shared with the solver · all 500 pass
-- [x] **8.2 ($) Judge creative and test claims** · one call per request · tried on 40; the run on all 500 comes after 9.2
-- [x] **8.3 Reports** · `evaluation.md` with a verdict and reason per request, and `usage_report.md` · regenerate after 9.2
+- [x] **8.2 ($) Judge creative and test claims** · one call per request · run on all 500
+- [x] **8.3 Reports** · `evaluation.md` with a verdict and reason per request, and `usage_report.md` · cover the final run
 
 ## 9. Full run and submission
 
-- [ ] **9.1 ($) Run 20 mixed requests** · measure the real cost before going further
-- [ ] **9.2 ($) Run all 500, fix and rerun** · rows are never edited by hand
-- [ ] **9.3 README and dependencies** · `code/README.md`, `requirements.txt`, `.env.example`
-- [ ] **9.4 Package and test in a clean folder** · three upload files, scanned for the key and your email
+- [x] **9.1 ($) Run 20 mixed requests** · measure the real cost before going further
+- [x] **9.2 ($) Run all 500, fix and rerun** · rows are never edited by hand · 437 PASS, 63 REVIEW, 0 FAIL
+- [x] **9.3 README and dependencies** · `code/README.md`, `requirements.txt`, `.env.example`
+- [x] **9.4 Package and test in a clean folder** · three upload files, scanned for the key and your email · before uploading, close the coding session and run `python package.py transcript` once more
 - [ ] **9.5 (you) Submit and take the interview**
 
 ## If time runs short

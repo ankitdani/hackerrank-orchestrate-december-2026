@@ -414,6 +414,11 @@ How to judge:
 - Proposing an edit is not a claim about the current ad. A proposed test that says it must wait for money or dates is fine.
 - A peer delivery is a fair benchmark only for what its report counts, over the same window. All interactions can inform an
   engagement target; outbound clicks alone can inform only a click target; neither stands in for the client's outcome.
+- The max_spend_usd of a scope is one cap shared by every ad in it. Money left over because of it is right.
+- A delivery's own `interactions` total has no stated window. Only a report of engagement_interaction supports an
+  engagement target, so a plan that refuses one for a report of outbound clicks is right.
+- A separate test is paid from the balance left after the rollout. Scope caps limit the rollout, not the test.
+- The two arms' assignment notes describe one experiment from each side, so different wording is not a flaw by itself.
 - A test is decided on the client's primary metric and its secondary limit, whatever creative question it asks.
 - not_applicable is right when the plan and the request have nothing to judge for that criterion.
 - reason is one or two short sentences."""
@@ -436,8 +441,11 @@ def review(request, row, records, trace):
     notes = json.loads((HERE.parent / "media_notes.json").read_text(encoding="utf-8"))
     named_ads = {key[0] for key in records} | set(re.findall(r"\bad_\d+", " ".join(texts)))
     ads = [a for ad_id in sorted(named_ads) for a in query("SELECT * FROM ads WHERE ad_id = ?", ad_id)]
-    # Its own deliveries, and any the question or the plan names.
-    deliveries = sorted({d for r in records.values() for d in r["deliveries"]}
+    # Its own deliveries, those of a peer the question names, and any ID the question or the plan names.
+    named_peers = [p["delivery_id"] for p in query("""SELECT d.delivery_id, a.brand FROM delivery_report d JOIN ads a USING
+        (ad_id) WHERE a.ad_source = 'peer' AND a.campaign_id = ?""", request["campaign_id"])
+                   if p["brand"].lower() in request["question"].lower()]
+    deliveries = sorted({d for r in records.values() for d in r["deliveries"]} | set(named_peers)
                         | set(re.findall(r"delivery_\d+", request["question"] + " ".join(texts))))
 
     def raw(sql):
@@ -627,8 +635,11 @@ def main(argv=None):
         log.error("output.csv does not hold exactly the scored requests")
         return 1
     traces = {c: json.loads((TRACES / f"{c}.json").read_text(encoding="utf-8")) for c in requests}
+    if stale := [c for c in requests if rows[c]["rationale"] != traces[c]["rationale"]]:
+        log.error("output.csv and the traces come from different runs: %d rows differ, first %s", len(stale), stale[0])
+        return 1
     database()  # load it once, before the threads start
-    with ThreadPoolExecutor(8) as pool:
+    with ThreadPoolExecutor(24) as pool:
         results = dict(zip(requests, pool.map(
             lambda c: evaluate(requests[c], rows[c], traces[c], not args.no_judge), requests)))
     (HERE / "evaluation.md").write_text(evaluation_report(requests, rows, results), encoding="utf-8", newline="\n")
